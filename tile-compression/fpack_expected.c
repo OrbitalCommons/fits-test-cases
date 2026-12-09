@@ -16,17 +16,31 @@ static double *read_all(const char *path, long *n) {
     double *v = malloc(*n * sizeof *v);
     int type;
     fits_get_img_equivtype(f, &type, &status);
-    /* cfitsio's own decode in double, with no conversion to the image's
-       type, then clipped to that type's range as cfitsio's fffi4i2 and
-       fffi4i1 clip it. (Reading lossy HCOMPRESS u16/u8 as TUSHORT/TBYTE
+    /* Integers: cfitsio's own decode in double, with no conversion to the
+       image's type, then clipped to that type's range as cfitsio's fffi4i2
+       and fffi4i1 clip it. (Reading lossy HCOMPRESS u16/u8 as TUSHORT/TBYTE
        fails with NUM_OVERFLOW in cfitsio 4.6.4, which only ignores the
-       overflow for TSHORT reads.) */
-    fits_read_img(f, TDOUBLE, 1, *n, NULL, v, NULL, &status);
+       overflow for TSHORT reads.) 32-bit integers aren't clipped. */
+    if (type == FLOAT_IMG) {
+        /* Floats as float, then widened, with nulls as NaN. */
+        float null = NAN, *f32 = malloc(*n * sizeof *f32);
+        int anynul;
+        fits_read_img(f, TFLOAT, 1, *n, &null, f32, &anynul, &status);
+        for (long i = 0; i < *n; i++) v[i] = f32[i];
+        free(f32);
+    } else if (type == DOUBLE_IMG) {
+        double null = NAN;
+        int anynul;
+        fits_read_img(f, TDOUBLE, 1, *n, &null, v, &anynul, &status);
+    } else {
+        fits_read_img(f, TDOUBLE, 1, *n, NULL, v, NULL, &status);
+    }
     double lo = -INFINITY, hi = INFINITY;
     if (type == USHORT_IMG) { lo = 0; hi = 65535; }
     if (type == SHORT_IMG) { lo = -32768; hi = 32767; }
     if (type == BYTE_IMG) { lo = 0; hi = 255; }
-    for (long i = 0; i < *n; i++) v[i] = fmin(fmax(v[i], lo), hi);
+    if (lo > -INFINITY)
+        for (long i = 0; i < *n; i++) v[i] = fmin(fmax(v[i], lo), hi);
     fits_close_file(f, &status);
     if (status) { fits_report_error(stderr, status); exit(1); }
     (void)hdutype;
